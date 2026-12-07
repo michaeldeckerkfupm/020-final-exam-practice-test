@@ -35,6 +35,16 @@ dialog{border:1px solid var(--border);border-radius:14px;padding:24px;max-width:
 [hidden]{display:none!important}
 @media(max-width:800px){header{padding:20px}.brand{gap:16px;flex-wrap:wrap}.brand img{width:166px;height:auto}h1{font-size:1.3rem}main{padding:14px}.practice-layout.exam{grid-template-columns:1fr}.panel{padding:16px}.mode-grid{gap:12px}#question-nav{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}}
 @media(max-width:560px){.mode-grid{grid-template-columns:1fr}}
+
+.review-list{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.review-item h3{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.review-status{border-radius:6px;padding:4px 8px;font-size:.875rem;background:#eee9f3;font-weight:650}
+.review-status.correct{color:#123f60;background:#edf6ff}
+.review-status.incorrect{color:#653a18;background:#fff2e2}
+.review-answers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0}
+.review-answers dt{font-size:.9rem;color:var(--muted);font-weight:650}
+.review-answers dd{margin:4px 0 0;overflow-wrap:anywhere}
+@media(max-width:560px){.review-answers{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -75,6 +85,10 @@ dialog{border:1px solid var(--border);border-radius:14px;padding:24px;max-width:
         <time id="timer" aria-label="Elapsed time" hidden></time>
       </div>
       <div id="test-summary" class="panel summary" hidden><h2 id="test-score" tabindex="-1"></h2><p id="score-detail"></p></div>
+      <section id="test-review" aria-labelledby="review-title" hidden>
+        <h2 id="review-title">All answers</h2>
+        <ol class="review-list" id="review-list"></ol>
+      </section>
       <progress id="progress" aria-label="Practice progress"></progress>
       <div class="practice-layout" id="practice-layout">
         <article class="panel question-panel">
@@ -187,8 +201,7 @@ get('confirmation').addEventListener('close', () => {
   confirmAction = null;
 });
 
-function renderPrompt(card) {
-  const prompt = get('prompt');
+function renderPrompt(card, prompt = get('prompt')) {
   prompt.replaceChildren();
   if (!errorsOnly.has(card.number)) {
     prompt.textContent = card.prompt;
@@ -240,6 +253,8 @@ function layout(isTest, complete = false) {
   get('practice-layout').classList.toggle('exam', isTest);
   get('practice-layout').hidden = complete;
   get('deck-complete').hidden = !complete;
+  get('test-review').hidden = true;
+  get('test-summary').hidden = true;
   get('feedback').hidden = true;
 }
 
@@ -279,22 +294,20 @@ function renderTest(focus = false) {
   const test = state.test;
   const index = test.index;
   const card = CARDS[index];
-  const submitted = Boolean(test.submitted);
+  if (test.submitted) {
+    renderTestReview(test);
+    if (focus) get('test-score').focus();
+    return;
+  }
   const answered = answerCount(test);
-  get('test-summary').hidden = !submitted;
   get('prompt').hidden = false;
   get('choices').hidden = false;
-  if (submitted) {
-    const correct = CARDS.filter((item, i) => item.answer === test.answers[i]).length;
-    get('test-score').textContent = `Score: ${correct} / ${CARDS.length} (${Math.round(correct / CARDS.length * 100)}%)`;
-    get('score-detail').textContent = `${answered} answered · ${CARDS.length - answered} unanswered. Select a question to review its answers.`;
-  }
   updateClock();
-  get('stats').textContent = submitted ? 'Test submitted' : `${answered} of ${CARDS.length} answered`;
+  get('stats').textContent = `${answered} of ${CARDS.length} answered`;
   progress(answered, CARDS.length, 'Questions answered');
   get('question-context').textContent = `Question ${card.number} of ${CARDS.length}`;
   renderPrompt(card);
-  renderChoices(card, [0,1,2,3], test.answers[index], submitted, submitted, choice => {
+  renderChoices(card, [0,1,2,3], test.answers[index], false, false, choice => {
     test.answers[index] = choice;
     save();
     renderTest();
@@ -305,21 +318,18 @@ function renderTest(focus = false) {
     button('Previous question', () => goTo(index - 1), {disabled: index === 0}),
     button('Next question', () => goTo(index + 1), {disabled: index === CARDS.length - 1, className: 'primary'})
   ];
-  if (!submitted) {
-    actions.push(button(flagged ? 'Remove flag' : 'Flag for review', () => {
-      test.flagged = flagged ? test.flagged.filter(item => item !== index) : [...test.flagged, index];
-      save();
-      renderTest();
-      get('question-actions').querySelector('.flag').focus();
-    }, {className: 'flag', pressed: flagged}));
-    if (test.answers[index] !== null) actions.push(button('Clear answer', () => {
-      test.answers[index] = null;
-      save();
-      renderTest(true);
-    }));
-  }
+  actions.push(button(flagged ? 'Remove flag' : 'Flag for review', () => {
+    test.flagged = flagged ? test.flagged.filter(item => item !== index) : [...test.flagged, index];
+    save();
+    renderTest();
+    get('question-actions').querySelector('.flag').focus();
+  }, {className: 'flag', pressed: flagged}));
+  if (test.answers[index] !== null) actions.push(button('Clear answer', () => {
+    test.answers[index] = null;
+    save();
+    renderTest(true);
+  }));
   get('question-actions').replaceChildren(...actions);
-  get('submit-test').hidden = submitted;
   get('question-nav').replaceChildren(...CARDS.map((item, position) => {
     const marked = test.flagged.includes(position);
     const answeredHere = test.answers[position] !== null;
@@ -329,6 +339,49 @@ function renderTest(focus = false) {
     return nav;
   }));
   if (focus) get('question-context').focus();
+}
+
+function renderTestReview(test) {
+  const correct = CARDS.filter((card, index) => card.answer === test.answers[index]).length;
+  const unanswered = CARDS.length - answerCount(test);
+  get('test-summary').hidden = false;
+  get('test-review').hidden = false;
+  get('practice-layout').hidden = true;
+  get('progress').hidden = true;
+  get('stats').textContent = 'Test submitted';
+  updateClock();
+  get('test-score').textContent = `Score: ${correct} / ${CARDS.length} (${Math.round(correct / CARDS.length * 100)}%)`;
+  get('score-detail').textContent = `${correct} correct · ${CARDS.length - correct - unanswered} incorrect · ${unanswered} unanswered`;
+  const results = CARDS.map((card, index) => {
+    const selected = test.answers[index];
+    const status = selected === null ? 'Unanswered' : selected === card.answer ? 'Correct' : 'Incorrect';
+    const item = document.createElement('li');
+    item.className = 'panel review-item';
+    const heading = document.createElement('h3');
+    heading.textContent = `Question ${card.number}`;
+    const badge = document.createElement('span');
+    badge.className = `review-status ${status.toLowerCase()}`;
+    badge.textContent = status;
+    heading.append(badge);
+    const prompt = document.createElement('p');
+    prompt.className = 'prompt';
+    renderPrompt(card, prompt);
+
+    const comparison = document.createElement('dl');
+    comparison.className = 'review-answers';
+    for (const [label, choice] of [['Your answer', selected], ['Correct answer', card.answer]]) {
+      const group = document.createElement('div');
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const value = document.createElement('dd');
+      value.textContent = choice === null ? 'No answer selected' : `${letters[choice]}. ${card.choices[choice]}`;
+      group.append(term, value);
+      comparison.append(group);
+    }
+    item.append(heading, prompt, comparison);
+    return item;
+  });
+  get('review-list').replaceChildren(...results);
 }
 
 function pool() {
@@ -355,7 +408,6 @@ function renderDeck(focus = false) {
   const complete = deck.queue.length === 0;
   const cleared = deck.ids.length - deck.queue.length;
   layout(false, complete);
-  get('test-summary').hidden = true;
   get('stats').textContent = `${cleared} of ${deck.ids.length} cleared · ${deck.queue.length} left`;
   if (complete) {
     get('complete-detail').textContent = `${deck.ids.length - deck.missed.length} of ${deck.ids.length} correct on the first try.`;
@@ -420,8 +472,7 @@ get('submit-test').addEventListener('click', () => {
   ask('Submit your test?', unanswered ? `You have ${unanswered} unanswered ${unanswered === 1 ? 'question' : 'questions'}.` : 'You have answered all questions.', 'Submit test', () => {
     state.test.submitted = Date.now();
     save();
-    renderTest();
-    get('test-score').focus();
+    renderTest(true);
   });
 });
 get('open-deck').addEventListener('click', () => { sizeLabel(); show('builder', 'builder-title'); });
